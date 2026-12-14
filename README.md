@@ -6,7 +6,7 @@ A desktop editor for the M-VAVE Tank Pro guitar processor. Edit presets, reorder
 
 - **Windows x64** — open TankProTool.exe.
 - **macOS** — choose arm64 for Apple Silicon or x86_64 for Intel, unzip and move TankProTool.app to Applications. The app is ad hoc signed and has no Apple notarization.
-- **Ubuntu x86_64** — extract the tar.gz and run TankProTool. Install libportaudio2 for audio and ensure your user has access to ALSA MIDI.
+- **Ubuntu x86_64** — extract the tar.gz and run TankProTool. Install `sudo apt install libxkbcommon-x11-0 libportaudio2` for keyboard and audio support and ensure your user has access to ALSA MIDI.
 
 Close M-EFCS before connecting. Backups are stored under Documents/TankProTool/backups. To share a full backup, zip its folder with manifest.json, settings.bin, all preset files and the models folder.
 
