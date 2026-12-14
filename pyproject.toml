@@ -1,0 +1,28 @@
+[project]
+name = "tankpro"
+version = "0.1.0"
+description = "Bulk NAM and preset loader for the M-Vave Tank Pro"
+requires-python = ">=3.12"
+dependencies = ["numpy", "sounddevice", "python-rtmidi>=1.5; sys_platform != 'win32'"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+build = ["pyinstaller"]
+
+[project.scripts]
+tankpro = "tankpro.desktop:main"
+tankpro-backup = "tankpro.backup:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["tankpro"]
+
+[tool.setuptools.package-data]
+tankpro = ["web/*.html", "effects.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--basetemp=.pytest_tmp"

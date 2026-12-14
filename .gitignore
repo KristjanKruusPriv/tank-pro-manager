@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.pytest_tmp/
+backups/
+logs/
+.superpowers/
+*.egg-info/
+build/
+dist/
+desktop/target/
+
+# Firmware binaries and extracted/patched images (never commit these)
+*.fwsc
+app.bin
+firmware-out/

@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tank Pro Loader</title>
+<style>
+  :root { --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #5d6677; --line: #dde1e8;
+          --accent: #0f7b8a; --accent-text: #fff; --warn: #9a5b00; --warn-bg: #fff4e0; --bad: #b3261e; --bad-bg: #fdecea;
+          --good: #1b7a3a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171d; --panel: #1c2028; --text: #e6e9ef; --muted: #9aa3b2; --line: #2c323d;
+            --accent: #3fb6c4; --accent-text: #0b1014; --warn: #f0b456; --warn-bg: #33270f; --bad: #ff8a80; --bad-bg: #3a1714;
+            --good: #6ccf8e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .muted { color: var(--muted); }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  select, input[type=text] { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); max-width: 100%; }
+  .notice { padding: 8px 12px; border-radius: 6px; margin: 8px 0; }
+  .warn { background: var(--warn-bg); color: var(--warn); }
+  .bad { background: var(--bad-bg); color: var(--bad); }
+  .good { color: var(--good); }
+  #drop { border: 2px dashed var(--line); border-radius: 8px; padding: 18px; text-align: center; color: var(--muted); }
+  #drop.over { border-color: var(--accent); color: var(--text); }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  .scroll { overflow-x: auto; }
+  progress { width: 100%; height: 14px; }
+  label.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tank Pro Loader</h1>
+
+  <section>
+    <h2>Pedal</h2>
+    <div class="row">
+      <span id="device" class="muted">Not connected</span>
+      <button id="connect" class="primary">Connect</button>
+      <button id="disconnect" class="hidden">Disconnect</button>
+    </div>
+    <div id="app-running" class="notice warn hidden">M-EFCS is running. Close it before writing to the pedal.</div>
+    <div id="firmware" class="notice warn hidden">
+      This firmware has not been tested with this tool. Writing is locked until you confirm.
+      <button id="ack-firmware">I understand, allow writing</button>
+    </div>
+    <div id="error" class="notice bad hidden"></div>
+  </section>
+
+  <section>
+    <h2>1. NAM files</h2>
+    <div id="drop">Drop .nam files here, or <label><u>choose files</u><input id="picker" type="file" accept=".nam" multiple class="hidden"></label></div>
+    <div class="scroll"><table id="files" class="hidden">
+      <thead><tr><th>Name on pedal (13 max)</th><th>File</th><th></th></tr></thead><tbody></tbody>
+    </table></div>
+    <div class="row" style="margin-top:8px"><button id="clear" class="hidden">Remove all</button></div>
+  </section>
+
+  <section>
+    <h2>2. Where they go</h2>
+    <div class="row">
+      <label class="field">First amp slot<select id="amp-start"></select></label>
+      <label class="row" style="margin-top:18px"><input id="make-presets" type="checkbox"> Create one preset per NAM</label>
+    </div>
+    <div id="preset-options" class="row hidden" style="margin-top:10px">
+      <label class="field">Copy settings from preset<select id="template"></select></label>
+      <label class="field">First preset slot<select id="preset-start"></select></label>
+    </div>
+    <div class="row" style="margin-top:12px"><button id="review" class="primary">Review changes</button></div>
+  </section>
+
+  <section id="plan" class="hidden">
+    <h2>3. Review and write</h2>
+    <div id="skipped" class="notice warn hidden"></div>
+    <div class="scroll"><table id="plan-amps"><thead><tr><th>Amp slot</th><th>Now</th><th>Becomes</th><th></th></tr></thead><tbody></tbody></table></div>
+    <div class="scroll"><table id="plan-presets" class="hidden"><thead><tr><th>Preset</th><th>Now</th><th>Becomes</th><th>Uses amp slot</th></tr></thead><tbody></tbody></table></div>
+    <p class="muted">Presets are backed up before writing. Amp slots can't be read from the pedal, so only their names are recorded.</p>
+    <label class="row"><input id="confirm" type="checkbox"> I understand these slots will be overwritten.</label>
+    <div class="row" style="margin-top:10px"><button id="write" class="primary" disabled>Write to pedal</button></div>
+  </section>
+
+  <section>
+    <h2>Level match</h2>
+    <p class="muted">Plays your DI through each preset and sets its Preset Vol so every preset is equally loud.
+      The quietest preset ends at 100; the others are turned down to match it.</p>
+    <div class="notice warn">Before starting: set M-EFCS Glob &rarr; USB Audio to <b>Resample</b>, then close M-EFCS.
+      The pedal plays the DI out loud during the run (about 20 s per preset).</div>
+    <div class="row">
+      <span id="di-name" class="muted">No DI chosen</span>
+      <label><u>Choose DI (WAV, 48 kHz)</u><input id="di-picker" type="file" accept=".wav" class="hidden"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="field">First preset<select id="lv-first"></select></label>
+      <label class="field">Last preset<select id="lv-last"></select></label>
+    </div>
+    <label class="row" style="margin-top:10px"><input id="lv-confirm" type="checkbox"> I understand Preset Vol will be changed in these presets (they are backed up first).</label>
+    <div class="row" style="margin-top:10px"><button id="lv-run" class="primary" disabled>Measure and match</button></div>
+  </section>
+
+  <section id="job" class="hidden">
+    <h2>Progress</h2>
+    <progress id="job-bar" value="0" max="1"></progress>
+    <p id="job-text" class="muted"></p>
+    <ul id="job-list"></ul>
+    <div class="scroll"><table id="job-rows" class="hidden">
+      <thead><tr><th>Preset</th><th>Name</th><th>Measured</th><th>Preset Vol</th><th>Verified</th><th>Status</th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Backups</h2>
+    <div class="scroll"><table id="backups"><thead><tr><th>When</th><th>Contents</th><th></th></tr></thead><tbody></tbody></table></div>
+    <p id="no-backups" class="muted">No backups yet.</p>
+    <ul id="restore-notes"></ul>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, polling = null;
+
+async function api(method, path, body, headers = {}) {
+  const opts = { method, headers: { 'X-TankPro': '1', ...headers } };
+  if (body instanceof Blob) opts.body = body;
+  else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+function showError(err) {
+  $('error').textContent = err ? String(err.message || err) : '';
+  $('error').classList.toggle('hidden', !err);
+}
+
+function cell(row, text, cls) {
+  const td = row.insertCell();
+  td.textContent = text ?? '';
+  if (cls) td.className = cls;
+  return td;
+}
+
+function fillSelect(select, options, keep) {
+  const previous = keep ?? select.value;
+  select.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
+  if ([...select.options].some(o => o.value === String(previous))) select.value = previous;
+}
+
+function render() {
+  const s = state;
+  $('device').textContent = s.connected ? `${s.device.name}, firmware ${s.device.firmware}` : 'Not connected';
+  $('connect').classList.toggle('hidden', s.connected);
+  $('disconnect').classList.toggle('hidden', !s.connected);
+  $('app-running').classList.toggle('hidden', !s.official_app_running);
+  $('firmware').classList.toggle('hidden', !s.connected || s.firmware_ok);
+
+  const body = $('files').tBodies[0];
+  body.replaceChildren();
+  for (const f of s.files) {
+    const row = body.insertRow();
+    const nameCell = row.insertCell();
+    if (f.error) {
+      nameCell.textContent = f.name;
+    } else {
+      const input = Object.assign(document.createElement('input'), { type: 'text', value: f.name.trimEnd(), maxLength: 13 });
+      input.addEventListener('change', () => api('POST', `/api/files/${f.id}/name`, { name: input.value }).then(refresh, showError));
+      nameCell.append(input);
+    }
+    cell(row, f.error ? `${f.filename}: ${f.error}` : f.filename, f.error ? 'bad' : 'muted');
+    const actions = row.insertCell();
+    if (!f.error) {
+      const tryBtn = Object.assign(document.createElement('button'), { textContent: 'Try', title: 'Load it live without storing it' });
+      tryBtn.disabled = !s.connected;
+      tryBtn.addEventListener('click', () => api('POST', `/api/files/${f.id}/audition`).then(() => showError(null), showError));
+      actions.append(tryBtn, ' ');
+    }
+    const remove = Object.assign(document.createElement('button'), { textContent: 'Remove' });
+    remove.addEventListener('click', () => api('DELETE', `/api/files/${f.id}`).then(refresh, showError));
+    actions.append(remove);
+  }
+  $('files').classList.toggle('hidden', !s.files.length);
+  $('clear').classList.toggle('hidden', !s.files.length);
+
+  if (s.amp_names.length) fillSelect($('amp-start'), s.amp_names.map((n, i) => [i + 1, `${i + 1}: ${n}`]));
+  if (s.presets.length) {
+    const opts = s.presets.map(p => [p.slot, `${p.label}: ${p.name}`]);
+    fillSelect($('template'), opts);
+    fillSelect($('preset-start'), opts);
+    fillSelect($('lv-first'), opts, $('lv-first').value || '1');
+    fillSelect($('lv-last'), opts, $('lv-last').value || String(s.presets.length));
+  }
+  const di = s.levels.di;
+  $('di-name').textContent = di ? `DI: ${di.name} (${di.seconds} s)` : 'No DI chosen';
+  updateLevelButton();
+  renderJob(s.job);
+}
+
+function updateLevelButton() {
+  const s = state;
+  $('lv-run').disabled = !s || !s.connected || !s.levels.di || !$('lv-confirm').checked || s.job.state === 'running';
+}
+
+function fmt(v) { return v === null || v === undefined ? '' : `${v.toFixed(1)} LUFS`; }
+
+function renderLevelRows(job) {
+  const table = $('job-rows');
+  const body = table.tBodies[0];
+  body.replaceChildren();
+  for (const r of job.rows || []) {
+    const row = body.insertRow();
+    cell(row, r.label); cell(row, r.name); cell(row, fmt(r.measured));
+    cell(row, r.new_vol === null ? String(r.old_vol) : `${r.old_vol} → ${r.new_vol}`);
+    cell(row, fmt(r.verified)); cell(row, r.status, r.status === 'ok' ? 'good' : 'bad');
+  }
+  table.classList.toggle('hidden', !(job.rows || []).length);
+}
+
+function renderJob(job) {
+  const running = job.state === 'running';
+  $('job').classList.toggle('hidden', job.state === 'idle');
+  $('write').disabled = running || !$('confirm').checked;
+  $('job-bar').max = job.total || 1;
+  $('job-bar').value = job.done || 0;
+  const list = $('job-list');
+  list.replaceChildren();
+  renderLevelRows(job);
+  $('job-text').className = 'muted';
+  if (running) {
+    let eta = '';
+    if (job.started && job.done > 0) {
+      const left = (Date.now() / 1000 - job.started) / job.done * (job.total - job.done);
+      eta = `, about ${Math.ceil(left / 60)} min left`;
+    }
+    $('job-text').textContent = `${job.done} of ${job.total}: ${job.message}${eta}`;
+  } else if (job.state === 'done' && job.kind === 'levels') {
+    const flagged = job.rows.filter(r => r.status !== 'ok').length;
+    $('job-text').textContent = `Finished. Target ${job.target.toFixed(1)} LUFS, ${job.rows.length - flagged} ok, `
+      + `${flagged} flagged or skipped. Backup: ${job.backup}`;
+    $('job-text').className = flagged ? 'bad' : 'good';
+  } else if (job.state === 'done') {
+    $('job-text').textContent = job.mismatches.length ? 'Finished, but some names did not read back as planned:' : `Finished. Backup: ${job.backup}`;
+    $('job-text').className = job.mismatches.length ? 'bad' : 'good';
+    for (const m of job.mismatches) list.append(Object.assign(document.createElement('li'), { textContent: m }));
+  } else if (job.state === 'failed') {
+    $('job-text').textContent = job.error + (job.backup ? ` Backup: ${job.backup}` : '');
+    $('job-text').className = 'bad';
+    for (const c of job.completed) list.append(Object.assign(document.createElement('li'), { textContent: `done: ${c}` }));
+  }
+  if (running && !polling) polling = setInterval(refresh, 500);
+  if (!running && polling) { clearInterval(polling); polling = null; loadBackups(); }
+}
+
+async function refresh() {
+  try { state = await api('GET', '/api/state'); render(); } catch (e) { showError(e); }
+}
+
+function planRequest() {
+  const req = { amp_start: Number($('amp-start').value) };
+  if ($('make-presets').checked) { req.template = Number($('template').value); req.preset_start = Number($('preset-start').value); }
+  return req;
+}
+
+async function review() {
+  showError(null);
+  try {
+    const plan = await api('POST', '/api/plan', planRequest());
+    const amps = $('plan-amps').tBodies[0];
+    amps.replaceChildren();
+    for (const a of plan.amps) {
+      const row = amps.insertRow();
+      cell(row, a.slot); cell(row, a.previous); cell(row, a.name);
+      cell(row, a.previous_is_user ? 'Your import: keep its .nam file to restore it' : '', 'muted');
+    }
+    const presets = $('plan-presets').tBodies[0];
+    presets.replaceChildren();
+    for (const p of plan.presets) {
+      const row = presets.insertRow();
+      cell(row, p.label); cell(row, p.previous); cell(row, p.name); cell(row, p.amp_slot);
+    }
+    $('plan-presets').classList.toggle('hidden', !plan.presets.length);
+    $('skipped').textContent = plan.skipped.length ? 'Skipped: ' + plan.skipped.map(s => `${s.file} (${s.reason})`).join('; ') : '';
+    $('skipped').classList.toggle('hidden', !plan.skipped.length);
+    $('confirm').checked = false;
+    $('write').disabled = true;
+    $('plan').classList.remove('hidden');
+  } catch (e) { showError(e); }
+}
+
+async function write() {
+  showError(null);
+  try { await api('POST', '/api/run', { ...planRequest(), confirm: true }); $('confirm').checked = false; await refresh(); }
+  catch (e) { showError(e); }
+}
+
+async function loadBackups() {
+  try {
+    const list = await api('GET', '/api/backups');
+    const body = $('backups').tBodies[0];
+    body.replaceChildren();
+    for (const b of list) {
+      const row = body.insertRow();
+      cell(row, b.created);
+      cell(row, `${b.amps.length} amp slot(s), ${b.presets.length} preset(s)`, 'muted');
+      const btn = Object.assign(document.createElement('button'), { textContent: 'Restore presets' });
+      btn.disabled = !b.presets.length;
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Write the ${b.presets.length} backed-up preset(s) from ${b.created} back to the pedal?`)) return;
+        try {
+          const res = await api('POST', '/api/restore', { backup: b.name });
+          $('restore-notes').replaceChildren(...res.notes.map(n => Object.assign(document.createElement('li'), { textContent: n })));
+          refresh();
+        } catch (e) { showError(e); }
+      });
+      row.insertCell().append(btn);
+    }
+    $('no-backups').classList.toggle('hidden', list.length > 0);
+  } catch (e) { showError(e); }
+}
+
+async function upload(fileList) {
+  showError(null);
+  for (const file of fileList) {
+    try { await api('POST', '/api/files', file, { 'X-Filename': encodeURIComponent(file.name) }); }
+    catch (e) { showError(`${file.name}: ${e.message}`); }
+  }
+  refresh();
+}
+
+$('connect').addEventListener('click', async () => {
+  showError(null); $('connect').disabled = true; $('device').textContent = 'Connecting...';
+  try { state = await api('POST', '/api/connect'); render(); } catch (e) { showError(e); refresh(); }
+  $('connect').disabled = false;
+});
+$('disconnect').addEventListener('click', () => api('POST', '/api/disconnect').then(s => { state = s; render(); }, showError));
+$('ack-firmware').addEventListener('click', () => api('POST', '/api/ack-firmware').then(s => { state = s; render(); }, showError));
+$('clear').addEventListener('click', () => api('POST', '/api/files/clear').then(refresh, showError));
+$('picker').addEventListener('change', e => { upload(e.target.files); e.target.value = ''; });
+$('make-presets').addEventListener('change', e => $('preset-options').classList.toggle('hidden', !e.target.checked));
+$('review').addEventListener('click', review);
+$('confirm').addEventListener('change', () => { $('write').disabled = !$('confirm').checked || state?.job.state === 'running'; });
+$('write').addEventListener('click', write);
+$('lv-confirm').addEventListener('change', updateLevelButton);
+$('di-picker').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  showError(null);
+  $('di-name').textContent = 'Checking DI...';
+  try { await api('POST', '/api/levels/di', file, { 'X-Filename': encodeURIComponent(file.name) }); }
+  catch (err) { showError(err); }
+  refresh();
+});
+$('lv-run').addEventListener('click', async () => {
+  showError(null);
+  try {
+    await api('POST', '/api/levels/run', { first: Number($('lv-first').value), last: Number($('lv-last').value), confirm: true });
+    $('lv-confirm').checked = false;
+    await refresh();
+  } catch (e) { showError(e); }
+});
+const drop = $('drop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); upload([...e.dataTransfer.files].filter(f => f.name.toLowerCase().endsWith('.nam'))); });
+
+refresh();
+loadBackups();
+</script>
+</body>
+</html>
