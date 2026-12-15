@@ -2,6 +2,8 @@
 
 A desktop editor for the M-VAVE Tank Pro guitar processor. Edit presets, reorder effects, load NAM captures and manage full backups. This is an independent project.
 
+For REAPER note mapping, scenes and automation, download the separate [Tank Pro MIDI CLAP plug-in](https://github.com/KristjanKruusPriv/tank-pro-midi/releases/latest).
+
 [Download the latest release](https://github.com/KristjanKruusPriv/tank-pro-manager/releases/latest)
 
 - **Windows x64** — open TankProTool.exe.

@@ -59,43 +59,49 @@ impl App {
     }
 
     fn nam_loader(&mut self, ui: &mut egui::Ui) {
-        section_title(ui, "Import   /   AMP", "Audition NAM captures and preview the slots a batch will replace.");
+        section_title(ui, "Import amp models", "Audition NAM captures and review which slots will change before writing to the pedal.");
+        group_title(ui, "Model queue");
         let idle = !self.busy();
-        if ui.add_enabled(idle, egui::Button::new("Add NAM files…")).clicked() {
+        let files = rows(&self.state["files"]).to_vec();
+        let summary = if files.is_empty() { "Choose one or more .nam files".into() } else { format!("{} models in this batch", files.len()) };
+        if file_row(ui, idle, "Add NAM files…", &summary) {
             if let Some(paths) = rfd::FileDialog::new().add_filter("NAM capture", &["nam"]).pick_files() {
                 self.send("add", json!({"paths": paths}));
             }
-        }
-        let files = rows(&self.state["files"]).to_vec();
-        if files.is_empty() {
-            ui.label(RichText::new("Choose one or more .nam files to start a batch.").color(MUTED));
         }
         if !files.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut self.toolbox.search).hint_text("Search amp models").desired_width(f32::INFINITY));
         }
         let query = self.toolbox.search.trim().to_lowercase();
-        for file in &files {
-            if !["name", "filename"].iter().any(|key| str_at(file,key).to_lowercase().contains(&query)) { continue; }
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                let id = str_at(file, "id");
-                let name = str_at(file, "name");
-                ui.label(RichText::new(name).strong());
-                ui.label(RichText::new(str_at(file, "filename")).color(MUTED));
-                if let Some(error) = file["error"].as_str() {
-                    ui.label(RichText::new(error).color(ACCENT));
-                }
-                if ui.add_enabled(idle && self.writable() && file["error"].is_null(), egui::Button::new("Audition")).clicked() {
-                    self.send("audition", json!({"id": id}));
-                }
-                if ui.add_enabled(idle, egui::Button::new("Rename")).clicked() {
-                    self.toolbox.rename = Some((id.to_owned(), name.to_owned()));
-                }
-                if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
-                    self.send("remove", json!({"id": id}));
-                }
-            });
-        }
+        egui::ScrollArea::vertical().id_salt("import_files").max_height(240.0).show(ui, |ui| {
+            let mut count = 0;
+            for file in &files {
+                if !["name", "filename"].iter().any(|key| str_at(file,key).to_lowercase().contains(&query)) { continue; }
+                count += 1;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let id = str_at(file, "id");
+                    let name = str_at(file, "name");
+                    ui.label(RichText::new(name).strong());
+                    ui.label(RichText::new(str_at(file, "filename")).color(MUTED));
+                    if let Some(error) = file["error"].as_str() {
+                        ui.label(RichText::new(error).color(ACCENT));
+                    }
+                    if ui.add_enabled(idle && self.writable() && file["error"].is_null(), egui::Button::new("Audition")).clicked() {
+                        self.send("audition", json!({"id": id}));
+                    }
+                    if ui.add_enabled(idle, egui::Button::new("Rename")).clicked() {
+                        self.toolbox.rename = Some((id.to_owned(), name.to_owned()));
+                    }
+                    if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
+                        self.send("remove", json!({"id": id}));
+                    }
+                });
+            }
+            if count == 0 && !files.is_empty() {
+                ui.label("No models match your search.");
+            }
+        });
         if let Some((id, mut name)) = self.toolbox.rename.clone() {
             ui.horizontal(|ui| {
                 ui.label("Model name");
@@ -110,8 +116,7 @@ impl App {
                 }
             });
         }
-        ui.add_space(18.0);
-        ui.heading("Batch destination");
+        group_title(ui, "Pedal destination");
         let mut changed = false;
         ui.add_enabled_ui(idle, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -136,14 +141,17 @@ impl App {
             "template": self.toolbox.make_presets.then_some(self.toolbox.template),
             "preset_start": self.toolbox.preset_start,
         });
-        if ui.add_enabled(idle && self.connected() && !files.is_empty(), egui::Button::new("Preview batch")).clicked() {
+        if !self.connected() {
+            ui.label(RichText::new("Connect your Tank Pro to check slot names and preview replacements.").color(MUTED));
+        }
+        if ui.add_enabled(idle && self.connected() && !files.is_empty(), primary("Preview batch")).clicked() {
             self.send("plan", args.clone());
         }
         if !self.toolbox.plan.is_null() {
             let amps = rows(&self.toolbox.plan["amps"]);
             let presets = rows(&self.toolbox.plan["presets"]);
             ui.add_space(10.0);
-            ui.heading(format!("{} amp slots · {} presets", amps.len(), presets.len()));
+            group_title(ui, &format!("Review changes   ·   {} amp slots   ·   {} presets", amps.len(), presets.len()));
             for (caption, destinations) in [("Amp", amps), ("Preset", presets)] {
                 for row in destinations {
                     let slot = row["label"].as_str().map(str::to_owned).unwrap_or_else(|| row["slot"].to_string());
@@ -154,7 +162,7 @@ impl App {
             for row in rows(&self.toolbox.plan["skipped"]) {
                 ui.label(RichText::new(format!("Skipped {} — {}", str_at(row, "file"), str_at(row, "reason"))).color(ACCENT));
             }
-            if ui.add_enabled(idle && self.writable() && !(amps.is_empty() && presets.is_empty()), egui::Button::new("Write this batch…")).clicked() {
+            if ui.add_enabled(idle && self.writable() && !(amps.is_empty() && presets.is_empty()), primary("Write this batch…")).clicked() {
                 args["confirm"] = json!(true);
                 self.confirm = Some(("run", args, "Write the listed models and presets to the pedal? Destination presets are backed up first.".into()));
             }
@@ -164,18 +172,17 @@ impl App {
 
     fn level_match(&mut self, ui: &mut egui::Ui) {
         section_title(ui, "Level match", "Play the same dry recording through a range of presets and match their loudness.");
-        ui.label(RichText::new("Set the pedal’s USB Audio mode to Resample. Use a 48 kHz dry guitar WAV.").color(MUTED));
         let idle = !self.busy();
-        if ui.add_enabled(idle, egui::Button::new("Choose dry guitar WAV…")).clicked() {
+        group_title(ui, "Reference recording");
+        let di = self.state["levels"]["di"].clone();
+        let summary = di["name"].as_str().map(|name| format!("{name}    ·    {} seconds", di["seconds"]))
+            .unwrap_or_else(|| "Choose a dry guitar recording in 48 kHz WAV format".into());
+        if file_row(ui, idle, "Choose WAV…", &summary) {
             if let Some(path) = rfd::FileDialog::new().add_filter("WAV recording", &["wav"]).pick_file() {
                 self.send("di", json!({"path": path}));
             }
         }
-        let di = &self.state["levels"]["di"];
-        if let Some(name) = di["name"].as_str() {
-            ui.label(format!("{name} · {} seconds", di["seconds"]));
-        }
-        ui.add_space(12.0);
+        group_title(ui, "Preset range");
         ui.add_enabled_ui(idle, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("First preset");
@@ -188,7 +195,24 @@ impl App {
         if !valid {
             ui.label(RichText::new("Choose a last preset at or after the first.").color(ACCENT));
         }
-        if ui.add_enabled(idle && self.writable() && !di.is_null() && valid, egui::Button::new("Start level match…")).clicked() {
+        if valid {
+            let count = self.toolbox.last - self.toolbox.first + 1;
+            ui.label(RichText::new(format!("{count} selected   ·   Each changed preset is backed up before its volume is updated.")).color(MUTED));
+            if self.connected() {
+                egui::ScrollArea::vertical().id_salt("level_presets").max_height(154.0).show(ui, |ui| {
+                    for slot in self.toolbox.first..=self.toolbox.last {
+                        ui.horizontal(|ui| {
+                            ui.monospace(slot_label(slot));
+                            ui.label(str_at(&self.state["presets"][usize::from(slot - 1)], "name"));
+                        });
+                    }
+                });
+            }
+        }
+        group_title(ui, "Measurement");
+        ui.label(if self.connected() { "In Global, set USB audio to Re-amp before starting." }
+            else { "Connect the pedal, open Global and set USB audio to Re-amp." });
+        if ui.add_enabled(idle && self.writable() && !di.is_null() && valid, primary("Start level match…")).clicked() {
             let args = json!({"first": self.toolbox.first, "last": self.toolbox.last, "confirm": true});
             let question = format!("Measure and update presets {} through {}? Each changed preset is backed up first.",
                 slot_label(self.toolbox.first), slot_label(self.toolbox.last));
@@ -201,7 +225,7 @@ impl App {
         section_title(ui, "Backups", "Back up the pedal or restore a saved copy.");
         let idle = !self.busy();
         ui.horizontal(|ui| {
-            if ui.add_enabled(idle && self.connected(), egui::Button::new("Back up entire pedal")).clicked() {
+            if ui.add_enabled(idle && self.connected(), primary("Back up entire pedal")).clicked() {
                 self.send("backup", Value::Null);
             }
             if ui.add_enabled(idle, egui::Button::new("Import full backup…")).clicked() {
@@ -219,7 +243,10 @@ impl App {
         ui.label(RichText::new("Import a ZIP or manifest.json locally. Full restore requires firmware 40 and makes a safety backup before writing.").color(MUTED));
         self.job_result(ui, "backup");
         self.job_result(ui, "restore_full");
-        ui.add_space(12.0);
+        group_title(ui, "Saved backups");
+        if self.toolbox.backups.is_empty() && idle {
+            ui.label(RichText::new("No backups listed. Create one from the pedal or import an existing backup.").color(MUTED));
+        }
         for backup in self.toolbox.backups.clone() {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -252,9 +279,6 @@ impl App {
         }
         for line in &self.toolbox.backup_result {
             ui.label(line);
-        }
-        if self.toolbox.backups.is_empty() {
-            ui.label(RichText::new("No backups yet.").color(MUTED));
         }
     }
 
@@ -295,14 +319,13 @@ impl App {
     }
 }
 
-fn section_title(ui: &mut egui::Ui, title: &str, description: &str) {
-    ui.label(RichText::new(title).size(PAGE_TITLE_SIZE).strong());
-    ui.label(RichText::new(description).color(MUTED));
-    ui.add_space(8.0);
-}
-
 fn preset_pick(ui: &mut egui::Ui, slot: &mut u16) -> bool {
-    let changed = ui.add(egui::DragValue::new(slot).range(1..=PRESETS)).changed();
-    ui.label(RichText::new(slot_label(*slot)).color(MUTED));
-    changed
+    let old = *slot;
+    egui::ComboBox::from_id_salt(ui.next_auto_id()).width(100.0)
+        .selected_text(slot_label(old)).show_ui(ui, |ui| {
+            for n in 1..=PRESETS {
+                ui.selectable_value(slot, n, slot_label(n));
+            }
+        });
+    *slot != old
 }

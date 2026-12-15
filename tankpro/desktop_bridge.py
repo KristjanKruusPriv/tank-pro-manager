@@ -385,17 +385,24 @@ def apply_settings(pedal, edits):
     return result
 
 
-def drum_loop(bpm, volume):
+def drum_loop(bpm, volume, steps):
     import numpy as np
-    # Two beats for local practice, with kick, snare and closed hats.
-    beat = round(44100 * 60 / bpm)
-    t = np.arange(beat) / 44100
-    noise = np.random.default_rng(0).uniform(-1, 1, beat)
+    if len(steps) != 3 or any(type(mask) is not int or not 0 <= mask <= 65535 for mask in steps):
+        raise ValueError("Choose a 16-step drum pattern.")
+    length = round(44100 * 240 / bpm)
+    t = np.arange(round(44100 * 60 / bpm)) / 44100
+    noise = np.random.default_rng(0).uniform(-1, 1, len(t))
     kick = np.sin(2*np.pi*(52*t - 2*np.exp(-45*t))) * np.exp(-13*t)
     snare = (noise + 0.4*np.sin(2*np.pi*175*t)) * np.exp(-22*t)
     hats = np.diff(noise, prepend=0) * np.exp(-100*t) * 0.16
-    pair = np.concatenate([kick, snare]) + np.tile(hats + np.roll(hats, beat//2), 2)
-    return (pair * volume / 500).astype("float32")
+    mix = np.zeros(length + len(t), dtype="float32")
+    for mask, sound in zip(steps, (kick, snare, hats)):
+        for i in range(16):
+            if mask & (1 << i):
+                start = round(length * i / 16)
+                mix[start:start+len(t)] += sound
+    mix[:len(t)] += mix[length:]
+    return np.clip(mix[:length] * (volume / 500), -1, 1)
 
 
 def dispatch(op, a):
@@ -416,15 +423,23 @@ def dispatch(op, a):
                 return settings_values(pedal.read_settings())
             return apply_settings(session._require_writable(), a)
     if op == "drum":
-        import sounddevice as sd
         if not a:
+            import sounddevice as sd
             sd.stop()
             return False
         session._not_busy()
         bpm, volume = int(a["bpm"]), int(a["volume"])
         if not 40 <= bpm <= 240 or not 0 <= volume <= 100:
             raise ValueError("Invalid drum tempo or volume.")
-        sd.play(drum_loop(bpm, volume), 44100, loop=True)
+        loop = drum_loop(bpm, volume, a["steps"])
+        if a.get("export"):
+            import wave
+            with wave.open(a["export"], "wb") as wav:
+                wav.setparams((1, 2, 44100, 0, "NONE", ""))
+                wav.writeframes((loop * 32767).astype("<i2").tobytes())
+            return "exported"
+        import sounddevice as sd
+        sd.play(loop, 44100, loop=True)
         return True
     if op.startswith("audio_"):
         return audio_studio.dispatch(op, a or {})

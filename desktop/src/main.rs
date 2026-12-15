@@ -5,6 +5,7 @@ mod bridge;
 mod hardware;
 mod preset_files;
 mod params;
+mod rhythm;
 mod tools;
 #[cfg(target_os = "windows")]
 mod window;
@@ -16,13 +17,13 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 const TEXT: Color32 = Color32::from_rgb(235, 239, 248);
-const MUTED: Color32 = Color32::from_rgb(158, 172, 194);
-const ACCENT: Color32 = Color32::from_rgb(65, 165, 255);
+const MUTED: Color32 = Color32::from_rgb(171, 186, 193);
+const ACCENT: Color32 = Color32::from_rgb(101, 218, 192);
 const ACTIVE: Color32 = Color32::from_rgb(151, 231, 212);
-const SHELL: Color32 = Color32::from_rgb(20, 22, 30);
-const SURFACE: Color32 = Color32::from_rgb(31, 35, 49);
-const BACKGROUND: Color32 = Color32::from_rgb(10, 14, 25);
-const PAGE_TITLE_SIZE: f32 = 19.0;
+const SHELL: Color32 = Color32::from_rgb(26, 31, 35);
+const SURFACE: Color32 = Color32::from_rgb(43, 51, 57);
+const BACKGROUND: Color32 = Color32::from_rgb(17, 21, 24);
+const PAGE_TITLE_SIZE: f32 = 23.0;
 const PRESETS: u16 = 120;
 const REFERENCE_SLOT: u16 = 8;
 const DEMO_ORDER: [usize; 10] = [0, 1, 6, 2, 3, 4, 5, 7, 8, 9];
@@ -98,6 +99,7 @@ enum Page {
 
 struct App {
     bridge: Bridge,
+    auto_zoom: f32,
     state: Value,
     discovery: Option<Value>,
     models: Value,
@@ -142,14 +144,14 @@ impl App {
         style.visuals.panel_fill = BACKGROUND;
         style.visuals.window_fill = SURFACE;
         style.visuals.extreme_bg_color = BACKGROUND;
-        style.visuals.selection.bg_fill = Color32::from_rgb(32, 66, 101);
+        style.visuals.selection.bg_fill = Color32::from_rgb(30, 75, 69);
         style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         style.visuals.widgets.inactive.bg_fill = SURFACE;
         style.visuals.widgets.inactive.weak_bg_fill = SURFACE;
-        style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(42, 55, 77);
-        style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(52, 73, 104);
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(42, 55, 77);
-        style.visuals.widgets.active.bg_fill = Color32::from_rgb(52, 73, 104);
+        style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(55, 71, 76);
+        style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(47, 88, 82);
+        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(55, 71, 76);
+        style.visuals.widgets.active.bg_fill = Color32::from_rgb(47, 88, 82);
         for visuals in [
             &mut style.visuals.widgets.inactive,
             &mut style.visuals.widgets.hovered,
@@ -159,7 +161,12 @@ impl App {
             visuals.corner_radius = egui::CornerRadius::same(6);
         }
         style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        style.spacing.interact_size.y = 28.0;
+        style.spacing.interact_size.y = 30.0;
+        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(55, 65, 70));
+        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(87, 103, 110));
+        style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+        style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         cc.egui_ctx.set_style(style);
         let mut offline: BTreeMap<u16, Draft> = if shot.is_none() {
             cc.storage.and_then(|storage| eframe::get_value(storage, "offline_presets")).unwrap_or_default()
@@ -182,6 +189,7 @@ impl App {
         }
         let draft_raw = offline_raw.get(&REFERENCE_SLOT).cloned();
         let mut app = Self {
+            auto_zoom: 1.0,
             bridge: Bridge::new(cc.egui_ctx.clone()), state: Value::Null, models: Value::Null,
             discovery: (cfg!(all(windows, not(test))) && shot.is_none()).then_some(Value::Null),
             pending: false, page: Page::Presets, params: params::Params::default(), draft: offline.get(&8).cloned().unwrap_or_else(|| Draft::demo(8)),
@@ -191,7 +199,20 @@ impl App {
             search: String::new(), dirty: false, notice: String::new(), error: false, save_to: None,
             swap_to: None, copied: false, offline_copy: None, confirm: None, toolbox: tools::Toolbox::default(), audio: audio::AudioPage::default(), shot: shot.map(|path| (path, 0)),
         };
-        app.send(if app.discovery.is_some() { "discover" } else { "state" }, Value::Null);
+        if app.shot.is_some() {
+            match std::env::var("WORKBENCH_VIEW").as_deref() {
+                Ok("import") => app.page = Page::Models,
+                Ok("levels") => app.page = Page::Levels,
+                Ok("backup") => app.page = Page::Backups,
+                Ok("audio") => app.page = Page::Audio,
+                Ok("online") => app.page = Page::Online,
+                Ok(tab) => app.params.tab = tab.parse::<usize>().unwrap_or(0).min(4),
+                _ => {}
+            }
+        }
+        if !cfg!(test) {
+            app.send(if app.discovery.is_some() { "discover" } else { "state" }, Value::Null);
+        }
         app
     }
 
@@ -316,6 +337,7 @@ impl App {
                     self.message("Settings read back from the pedal.".into(), false);
                 }
                 "pedal_drum" => self.message(if data == true { "Drum Play sent to pedal." } else { "Drum Stop sent to pedal." }.into(), false),
+                "drum" if data == "exported" => self.message("Drum loop exported as WAV.".into(), false),
                 "drum" => self.params.playing = data == true,
                 "import_backup" => {
                     self.message(format!("Verified and imported {} locally. The pedal is unchanged.", str_at(data, "name")), false);
@@ -447,6 +469,9 @@ impl App {
                         else if self.draft_raw.is_some() { ("Offline preset", MUTED) }
                         else { ("Offline demo", MUTED) };
                     ui.label(RichText::new(label).color(color).size(13.0));
+                    if self.params.playing && ui.add_enabled(!self.pending, egui::Button::new("Stop drum preview")).clicked() {
+                        self.send("drum", Value::Null);
+                    }
                     #[cfg(target_os = "windows")]
                     window::drag_area(ui);
                 });
@@ -505,14 +530,16 @@ impl App {
         ).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            for (page, name) in [(Page::Presets, "Param"), (Page::Models, "Import"),
-                (Page::Levels, "Level Match"), (Page::Backups, "Backups"),
-                (Page::Audio, "Audio separator"), (Page::Online, "Online")] {
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+            for (page, name) in [(Page::Presets, "Editor"), (Page::Models, "Import"),
+                (Page::Levels, "Level match"), (Page::Backups, "Backups"),
+                (Page::Audio, "Audio tools"), (Page::Online, "Online")] {
                 let name = if page == Page::Presets && self.discovery.is_some() { "Connect" } else { name };
                 let selected = self.page == page;
                 let width = ui.available_width();
                 let button = egui::Button::new("").corner_radius(7).selected(selected);
-                let response = ui.add_sized([width, 67.0], button);
+                let height = (ui.max_rect().height() / 7.0 - 4.0).clamp(48.0, 67.0);
+                let response = ui.add_sized([width, height], button);
                 response.widget_info(|| egui::WidgetInfo::selected(
                     egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, name
                 ));
@@ -562,9 +589,8 @@ impl App {
                         line([0.0, -8.0], [0.0, 8.0]);
                     }
                 }
-                let visible = if page == Page::Audio { "Audio tools" } else { name };
                 painter.text(response.rect.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER,
-                    visible, egui::FontId::proportional(13.0), color);
+                    name, egui::FontId::proportional(13.0), color);
                 let response = if page == Page::Models { response.on_hover_text("Import NAM models") } else { response };
                 if response.clicked() {
                     self.page = page;
@@ -931,6 +957,15 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Scale the work surface on large displays while respecting manual zoom.
+        if (ctx.zoom_factor() - self.auto_zoom).abs() < 0.001 {
+            let size = ctx.screen_rect().size() * self.auto_zoom;
+            let zoom = ((size.x / 1450.0).min(size.y / 840.0) * 8.0).round().clamp(8.0, 13.0) / 8.0;
+            if zoom != self.auto_zoom {
+                self.auto_zoom = zoom;
+                ctx.set_zoom_factor(zoom);
+            }
+        }
         self.replies();
         if self.state["job"]["state"] == "running" {
             if !self.pending && self.toolbox.last_poll.elapsed() >= Duration::from_millis(500) {
@@ -950,12 +985,19 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(16, 8)))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if self.page == Page::Presets {
-                        if self.discovery.is_some() { self.devices(ui); } else { self.parameter_page(ui); }
-                    } else {
-                        self.show_tools(ui);
-                    }
+                let editing = self.page == Page::Presets && self.params.tab == 0;
+                let width = ui.available_width().min(if editing { 1440.0 } else { 1000.0 });
+                let left = ui.max_rect().center().x - width / 2.0;
+                let area = egui::Rect::from_min_size(egui::pos2(left, ui.max_rect().top()), Vec2::new(width, ui.available_height()));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    egui::ScrollArea::vertical().id_salt((self.page as usize, self.params.tab)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if self.page == Page::Presets {
+                            if self.discovery.is_some() { self.devices(ui); } else { self.parameter_page(ui); }
+                        } else {
+                            self.show_tools(ui);
+                        }
+                    });
                 });
             });
         self.dialogs(ctx);
@@ -974,6 +1016,39 @@ impl eframe::App for App {
             eframe::set_value(storage, "offline_preset_records", &self.offline_raw);
         }
     }
+}
+
+fn primary(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).color(BACKGROUND).strong())
+        .fill(ACCENT).min_size(Vec2::new(112.0, 34.0))
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str, description: &str) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(title).size(PAGE_TITLE_SIZE).strong());
+    ui.label(RichText::new(description).color(MUTED));
+    ui.add_space(6.0);
+}
+
+fn file_row(ui: &mut egui::Ui, enabled: bool, action: &str, description: &str) -> bool {
+    Frame::new().fill(SHELL).inner_margin(16).corner_radius(6).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            let clicked = ui.add_enabled(enabled, primary(action)).clicked();
+            ui.add_space(6.0);
+            ui.label(description);
+            clicked
+        }).inner
+    }).inner
+}
+
+fn group_title(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).color(ACCENT).size(16.0).strong());
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().hline(rect.x_range(), ui.cursor().top() + 10.0, ui.visuals().widgets.noninteractive.bg_stroke);
+    });
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {

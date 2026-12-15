@@ -112,21 +112,27 @@ pub(super) fn knob(ui: &mut egui::Ui, (short,label): (&str,&str), value: &mut i1
     (min,max): (i16,i16), c: Pos2, radius: f32, color: Color32) -> egui::Response {
     let id = ui.id().with((short, label));
     let fader = short == "EQ";
+    let cut = short == "Cuts";
+    let logarithmic = cut || (label == "Freq" && min == 20);
     let size = if fader { vec2(36.,radius*2.+14.) } else { Vec2::splat(radius*2.0+5.0) };
     let hit = Rect::from_center_size(c, size);
     let mut response = ui.interact(hit, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical)
-        .on_hover_text(format!("{label}   {min} … {max}   ·   Drag vertically or use ↑ and ↓"));
+        .on_hover_text(if cut {
+            format!("{label}   ·   20 Hz to 20 kHz   ·   Drag vertically or use ↑ and ↓. Double-click to turn off.")
+        } else { format!("{label}   {min} … {max}   ·   Drag vertically or use ↑ and ↓") });
     response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), format!("{short} {label}")));
     if response.drag_started() { ui.data_mut(|d| d.insert_temp(id, *value)); }
     let old = *value;
-    if fader && (response.clicked() || response.dragged()) {
+    if cut && response.double_clicked() {
+        *value = if min == 19 { min } else { max };
+    } else if fader && (response.clicked() || response.dragged()) {
         if let Some(pos) = response.interact_pointer_pos() {
             *value = egui::remap_clamp(pos.y, c.y-radius..=c.y+radius, max as f32..=min as f32).round() as i16;
         }
     } else if response.dragged() {
         let start = ui.data(|d| d.get_temp::<i16>(id)).unwrap_or(old);
         let delta = ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).map_or(0.0, |(a,b)| a.y-b.y));
-        let next = if label == "Freq" && min == 20 {
+        let next = if logarithmic {
             start as f32 * 1000.0f32.powf(delta/220.0)
         } else {
             start as f32 + delta * f32::from(max-min)/130.0
@@ -139,6 +145,8 @@ pub(super) fn knob(ui: &mut egui::Ui, (short,label): (&str,&str), value: &mut i1
         if step != 0 { *value = old.saturating_add(step).clamp(min,max); }
     }
     let display = match label {
+        _ if cut && (*value == 19 || *value == 20001) => "Off".to_owned(),
+        _ if cut => value.to_string(),
         "Freq" if *value >= 1000 => format!("{:.1}k", *value as f32/1000.0),
         "Q" if short.starts_with('P') => format!("{:.1}", *value as f32/10.0),
         "Gain" if short.starts_with('P') => format!("{value}dB"),
@@ -151,7 +159,7 @@ pub(super) fn knob(ui: &mut egui::Ui, (short,label): (&str,&str), value: &mut i1
         _ if short == "EQ" => format!("{:.1}", *value as f32 / 2.0),
         _ => value.to_string(),
     };
-    let t = if label == "Freq" && min == 20 { (*value as f32/20.0).log10()/3.0 }
+    let t = if logarithmic { (*value as f32/20.0).log10()/3.0 }
         else { (f32::from(*value)-min as f32) / f32::from(max-min) };
     let hover = response.has_focus() || response.hovered();
     if fader {
@@ -237,7 +245,7 @@ pub(super) fn bar(ui: &mut egui::Ui, label: &str, value: &mut i16, min: i16, max
         if step != 0 { *value = old.saturating_add(step).clamp(min,max); }
     }
     let fraction = ((f32::from(*value)-min as f32)/f32::from(max-min)).clamp(0.0,1.0);
-    p.rect_filled(track.split_left_right_at_fraction(fraction).0,0,Color32::from_rgb(49,121,194));
+    p.rect_filled(track.split_left_right_at_fraction(fraction).0,0,Color32::from_rgb(34,99,91));
     p.text(track.left_center()+vec2(9.0,0.0),Align2::LEFT_CENTER,label,FontId::proportional(13.0),TEXT);
     let display = match (label, *value) {
         ("Pan", 0) => "C".to_owned(),
@@ -621,6 +629,22 @@ mod tests {
         }
         assert_eq!(models(1)[16].0, "Octave");
         assert_eq!(models(2)[3].defaults()[0], -60);
+    }
+
+    #[test]
+    fn filter_knobs_and_band_edits_keep_bypass() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        app.params.tab = 2;
+        for (label, delta, key) in [("Cuts Low cut", -32., "low_cut"), ("Cuts High cut", 32., "high_cut"), ("P1 Freq", -16., "freq")] {
+            let old = json!(app.params)["eq"][key].clone();
+            let from = control_center(&mut app, &ctx, label);
+            drag(&mut app, &ctx, from, from + vec2(0., delta));
+            let eq = &json!(app.params)["eq"];
+            assert_ne!(eq[key], old, "{label}");
+            assert_eq!(eq["enabled"], false);
+        }
     }
 
     #[test]

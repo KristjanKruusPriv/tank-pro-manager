@@ -1,6 +1,6 @@
 [project]
 name = "tankpro"
-version = "0.1.0"
+version = "0.2.0"
 description = "Bulk NAM and preset loader for the M-Vave Tank Pro"
 requires-python = ">=3.12"
 dependencies = ["numpy", "sounddevice", "python-rtmidi>=1.5; sys_platform != 'win32'"]

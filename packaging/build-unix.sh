@@ -18,7 +18,7 @@ import plistlib
 with open("dist/TankProTool.app/Contents/Info.plist", "wb") as stream:
     plistlib.dump(dict(CFBundleName="TankProTool", CFBundleExecutable="TankProTool",
                        CFBundleIdentifier="com.kristjankruuspriv.tankprotool", CFBundlePackageType="APPL",
-                       CFBundleVersion="1", CFBundleShortVersionString="0.1.0",
+                       CFBundleVersion="2", CFBundleShortVersionString="0.2.0",
                        NSMicrophoneUsageDescription="Record the pedal USB audio return for level matching."), stream)
 PY
     codesign --force --sign - "$app"

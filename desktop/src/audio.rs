@@ -31,10 +31,7 @@ impl AudioPage {
 
 impl App {
     pub(super) fn audio_screen(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Audio Library").size(PAGE_TITLE_SIZE).strong());
-        ui.label(RichText::new("Split a song into vocals, drums, bass, guitar, piano, and other sounds.").color(MUTED));
-        ui.add_space(8.0);
-
+        section_title(ui, "Audio tools", "Separate a song into six tracks, adjust the mix and export a backing track.");
         let status = self.state["audio"].clone();
         let job = self.state["job"].clone();
         let job_type = str_at(&job, "kind");
@@ -44,6 +41,15 @@ impl App {
         let idle = !self.busy();
         let ready = status["ready"].as_bool() == Some(true);
 
+        group_title(ui, "Source recording");
+        let source = self.audio.song.as_ref().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy());
+        if file_row(ui, idle, "Choose media…", source.as_deref().unwrap_or("Select audio or video, including WAV, MP3, FLAC, MP4 or MOV")) {
+            self.audio.song = rfd::FileDialog::new()
+                .add_filter("Audio or video", &["wav", "mp3", "flac", "m4a", "aac", "ogg", "aiff", "opus", "mp4", "mov"])
+                .pick_file().or_else(|| self.audio.song.clone());
+        }
+        group_title(ui, "Track separation");
+        ui.label(RichText::new("Vocals    /    Drums    /    Bass    /    Guitar    /    Piano    /    Other").color(MUTED));
         if !ready {
             ui.label("The first setup downloads a separate audio engine. Splitting runs on this computer.");
             if ui.add_enabled(idle, egui::Button::new("Set up audio separator…")).clicked() {
@@ -53,23 +59,10 @@ impl App {
         }
 
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(idle, egui::Button::new("+ Import…")).clicked() {
-                self.audio.song = rfd::FileDialog::new()
-                    .add_filter("Audio", &["wav", "mp3", "flac", "m4a", "aac", "ogg", "aiff", "opus", "mp4", "mov"])
-                    .pick_file().or_else(|| self.audio.song.clone());
-            }
-            if let Some(song) = &self.audio.song {
-                ui.label(song.file_name().unwrap_or(song.as_os_str()).to_string_lossy());
-            }
             if ui.add_enabled(idle && ready && self.audio.song.is_some(), egui::Button::new("Split into six tracks…")).clicked() {
                 if let (Some(song), Some(folder)) = (&self.audio.song, rfd::FileDialog::new()
                     .set_title("Choose a folder for the separated tracks").pick_folder()) {
                     self.send("audio_split", json!({"song": song, "folder": folder}));
-                }
-            }
-            if ui.add_enabled(idle, egui::Button::new("Open separated tracks…")).clicked() {
-                if let Some(folder) = rfd::FileDialog::new().set_title("Open a folder containing six WAV tracks").pick_folder() {
-                    self.send("audio_open", json!({"folder": folder}));
                 }
             }
             if running && ui.add_enabled(!self.pending, egui::Button::new(if playing { "Stop playback" } else { "Cancel operation" })).clicked() {
@@ -86,6 +79,17 @@ impl App {
             }
         }
 
+        group_title(ui, "Mixer");
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(idle, egui::Button::new("Open separated tracks…")).clicked() {
+                if let Some(folder) = rfd::FileDialog::new().set_title("Open a folder containing six WAV tracks").pick_folder() {
+                    self.send("audio_open", json!({"folder": folder}));
+                }
+            }
+            if status["folder"].is_null() {
+                ui.label(RichText::new("Open an existing folder of six WAV tracks or split a recording above.").color(MUTED));
+            }
+        });
         let Some(folder) = status["folder"].as_str() else { return };
         let duration = status["seconds"].as_f64().unwrap_or_default().max(0.0) as f32;
         if folder != self.audio.result {
@@ -97,8 +101,7 @@ impl App {
             self.audio.mix_pending = false;
         }
 
-        ui.add_space(16.0);
-        ui.separator();
+        ui.spacing_mut().slider_width = (ui.available_width() - 380.0).clamp(150.0, 550.0);
         ui.heading(str_at(&status, "title"));
         ui.label(RichText::new(folder).color(MUTED));
         if playing {
@@ -144,7 +147,7 @@ impl App {
         }
 
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(idle, egui::Button::new("Play mix")).clicked() {
+            if ui.add_enabled(idle, primary("Play mix")).clicked() {
                 self.audio.mix_pending = false;
                 self.send("audio_play", json!({"gains": self.audio.levels(), "start": self.audio.start}));
             }
@@ -158,16 +161,19 @@ impl App {
     }
 
     pub(super) fn online_screen(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Online sources").size(PAGE_TITLE_SIZE).strong());
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Browse TONE3000").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.tone3000.com/"));
-            }
-            if ui.button("Open M-VAVE community").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://community.m-vave.com/"));
-            }
-        });
-        ui.label(RichText::new("Browse and sign in on the official sites. Use Import to load compatible files you download.").color(MUTED));
+        section_title(ui, "Online sources", "Browse in your browser, then load downloaded NAM captures in Import.");
+        for (site, url, description) in [
+            ("TONE3000", "https://www.tone3000.com/", "Search for amp captures and download compatible NAM files."),
+            ("M-VAVE community", "https://community.m-vave.com/", "Explore shared tones and discussions with other players."),
+        ] {
+            group_title(ui, site);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(format!("Open {site} ↗")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                ui.label(RichText::new(description).color(MUTED));
+            });
+        }
     }
 }
 

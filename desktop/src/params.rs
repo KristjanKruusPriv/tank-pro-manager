@@ -1,6 +1,7 @@
 use super::*;
 use egui::{pos2, vec2, Align2, FontId, Sense};
 use hardware::bar;
+use crate::rhythm::Rhythm;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Params {
@@ -21,6 +22,10 @@ pub(super) struct Params {
     linked: bool,
     #[serde(skip)]
     pub playing: bool,
+    #[serde(skip)]
+    rhythm: Rhythm,
+    #[serde(skip)]
+    preview_dirty: bool,
     #[serde(skip)]
     tap: Option<std::time::Instant>,
     eq: Equalizer,
@@ -53,6 +58,8 @@ impl Default for Params {
             tempo: 120,
             linked: false,
             playing: false,
+            rhythm: Rhythm::default(),
+            preview_dirty: false,
             tap: None,
             eq: Equalizer {
                 enabled: false,
@@ -67,19 +74,24 @@ impl Default for Params {
 }
 
 fn options(ui: &mut egui::Ui, name: &str, choice: &mut usize, labels: &[&str]) {
-    ui.horizontal(|ui| {
-        ui.add_sized([110.0, 34.0], egui::Label::new(RichText::new(name).strong()));
+    ui.horizontal_wrapped(|ui| {
+        ui.allocate_ui(vec2(180.0, 32.0), |ui| { ui.set_min_width(180.0); ui.label(name); });
         for (i, label) in labels.iter().enumerate() {
-            if ui.add_sized([80.0, 34.0], egui::Button::new(*label).selected(*choice == i)).clicked() {
+            if ui.add(egui::Button::new(*label).min_size(vec2(100.0, 32.0)).selected(*choice == i)).clicked() {
                 *choice = i;
             }
         }
     });
 }
 
-fn heading(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(12.0);
-    ui.label(RichText::new(title).color(ACCENT).strong());
+fn levels(ui: &mut egui::Ui, values: &mut [i16; 2], labels: [&str; 2]) {
+    for (value, label) in values.iter_mut().zip(labels) {
+        ui.horizontal(|ui| {
+            ui.allocate_ui(vec2(180.0, 30.0), |ui| { ui.set_min_width(180.0); ui.label(label); });
+            ui.spacing_mut().slider_width = ui.available_width() - 70.0;
+            ui.add(egui::Slider::new(value, 0..=100).trailing_fill(true));
+        });
+    }
 }
 
 impl Params {
@@ -96,6 +108,8 @@ impl Params {
             next.original = data.clone();
             next.tab = self.tab;
             next.playing = self.playing;
+            next.rhythm = self.rhythm.clone();
+            next.preview_dirty = self.playing && (next.tempo != self.tempo || next.drum != self.drum);
             *self = next;
         }
     }
@@ -116,64 +130,70 @@ impl Params {
     }
 
     fn global(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "OUTPUT");
-        options(ui, "RCH", &mut self.output, &["Nor", "Dry", "NoCAB"]);
-        options(ui, "USB Audio", &mut self.usb, &["NOR", "NO", "Resample", "Dry"]);
-        heading(ui, "VOLUME");
-        for (i, label) in ["BT & USB Vol", "USB Rec Vol"].iter().enumerate() {
-            bar(ui, label, &mut self.volume[i], 0, 100, ui.available_width());
-        }
-        heading(ui, "TAIL");
+        group_title(ui, "Output routing");
+        options(ui, "Right channel", &mut self.output, &["Normal", "Dry guitar", "No cabinet"]);
+        options(ui, "USB audio", &mut self.usb, &["Normal", "No loopback", "Re-amp", "Dry guitar"]);
+        ui.label(RichText::new(match self.usb {
+            0 => "USB recording includes guitar and backing audio from Bluetooth or USB.",
+            1 => "USB recording excludes backing audio.",
+            2 => "Re-amp (Resample) sends computer audio through the effects and disables the guitar input.",
+            _ => "Record a dry guitar track while listening with effects.",
+        }).color(MUTED));
+        group_title(ui, "Volume");
+        levels(ui, &mut self.volume, ["Bluetooth & USB playback", "USB recording"]);
+        group_title(ui, "Effect tails");
         for (i, label) in ["Delay", "Reverb"].iter().enumerate() {
-            options(ui, label, &mut self.tails[i], &["OFF", "Auto", "Force"]);
+            options(ui, label, &mut self.tails[i], &["Off", "Automatic", "Always on"]);
         }
     }
 
     fn looper(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "LOOPER");
-        for (i, label) in ["Rec Vol", "Play Vol"].iter().enumerate() {
-            bar(ui, label, &mut self.looper[i], 0, 100, ui.available_width());
-        }
-        options(ui, "Auto Rec dB", &mut self.auto, &["OFF", "HIGH", "MID", "LOW"]);
-        options(ui, "Position", &mut self.position, &["HEAD", "TAIL"]);
-        options(ui, "Sync", &mut self.sync, &["OFF", "ON-1", "ON-2"]);
+        group_title(ui, "Loop volume");
+        levels(ui, &mut self.looper, ["Recording", "Playback"]);
+        group_title(ui, "Recording");
+        options(ui, "Auto-record sensitivity", &mut self.auto, &["Off", "High", "Medium", "Low"]);
+        ui.label(RichText::new("High sensitivity starts recording with a light touch. Low requires a stronger attack.").color(MUTED));
+        options(ui, "Signal chain position", &mut self.position, &["Before effects", "After effects"]);
+        group_title(ui, "Drum sync");
+        options(ui, "When the loop pauses", &mut self.sync, &["Sync off", "Keep drums playing", "Pause drums too"]);
+        ui.label(RichText::new(match self.sync {
+            1 => "ON-1 starts the drums with the loop. Pausing the loop keeps the beat going.",
+            2 => "ON-2 starts and pauses the drums with the loop.",
+            _ => "Off lets you control the drums independently. ON-1 keeps the beat going during a pause. ON-2 pauses both.",
+        }).color(MUTED));
+        ui.label(RichText::new("Choose a sync mode before recording the first layer to align the downbeat.").color(MUTED));
     }
 
-    fn drums(&mut self, ui: &mut egui::Ui, preset: i16) -> Option<Value> {
-        heading(ui, "DRUM MACHINE");
-        let mut changed = bar(ui, "VOL", &mut self.drum, 0, 100, ui.available_width());
+    fn drums(&mut self, ui: &mut egui::Ui, preset: i16) -> Result<Option<Value>, String> {
+        group_title(ui, "Shared tempo and volume");
+        if !self.original.is_null() {
+            ui.label(RichText::new("Preview changes immediately on the computer. Use Apply settings to update the pedal.").color(MUTED));
+        }
+        let mut changed = bar(ui, "Drum volume", &mut self.drum, 0, 100, ui.available_width());
         ui.add_enabled_ui(!self.linked, |ui| {
             ui.horizontal(|ui| {
-                changed |= bar(ui, "Drum BPM", &mut self.tempo, 40, 240, ui.available_width() - 62.0);
+                changed |= bar(ui, "Tempo (BPM)", &mut self.tempo, 40, 240, ui.available_width() - 62.0);
                 changed |= hardware::tap_tempo(ui, &mut self.tap, &mut self.tempo);
             })
         });
-        if ui.checkbox(&mut self.linked, "BPM Sync").changed() {
-            changed = true;
-        }
+        changed |= ui.checkbox(&mut self.linked, "Follow preset tempo").changed();
         if self.linked && self.tempo != preset.clamp(40, 240) {
             self.tempo = preset.clamp(40, 240);
             changed = true;
         }
-        let label = if self.playing { "Stop local preview" } else { "Preview drums on computer" };
-        let clicked = ui.add_sized([ui.available_width(), 44.0], egui::Button::new(label).selected(true)).clicked();
-        if clicked && self.playing {
-            return Some(Value::Null);
-        }
-        if clicked || (changed && self.playing && !ui.input(|i| i.pointer.any_down())) {
-            return Some(json!({"volume": self.drum, "bpm": self.tempo}));
-        }
-        None
+        self.preview_dirty |= changed && self.playing;
+        let refresh = !ui.input(|i| i.pointer.any_down()) && std::mem::take(&mut self.preview_dirty);
+        self.rhythm.show(ui, self.playing, refresh, self.tempo, self.drum)
     }
 }
 
 impl App {
     pub(super) fn parameter_page(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.spacing_mut().item_spacing.y = 8.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let w = (ui.available_width() - 8.0) / 5.0;
-            for (i, label) in ["Effect", "Glob", "EQ", "Looper", "Drum"].iter().enumerate() {
+            for (i, label) in ["Effects", "Global", "Equalizer", "Looper", "Drums"].iter().enumerate() {
                 let selected = self.params.tab == i;
                 let button = egui::Button::new(RichText::new(*label).color(if selected { ACCENT } else { MUTED }))
                     .selected(selected);
@@ -186,12 +206,19 @@ impl App {
             self.editor(ui);
             return;
         }
+        let (title, description) = match self.params.tab {
+            1 => ("Global settings", "Routing and levels apply across all presets."),
+            2 => ("Global equalizer", "Drag vertically to adjust a knob. The graph previews your settings even when bypassed."),
+            3 => ("Looper", "Set how the pedal records and plays back your loop."),
+            _ => ("Drum machine", "Use the pedal’s built-in rhythms or build a practice loop on this computer."),
+        };
+        section_title(ui, title, description);
         let hardware = self.connected() && self.state["device"]["firmware"] == 40;
         if hardware {
             ui.horizontal(|ui| {
                 let edits = self.params.edits();
                 let changed = edits.as_object().unwrap().len();
-                if ui.add_enabled(!self.busy() && self.writable() && changed > 0, egui::Button::new("Apply settings")).clicked() {
+                if ui.add_enabled(!self.busy() && self.writable() && changed > 0, primary("Apply settings")).clicked() {
                     self.send("apply_settings", edits);
                 }
                 if ui.add_enabled(!self.busy(), egui::Button::new("Reload settings")).clicked() {
@@ -216,17 +243,19 @@ impl App {
             }
             3 => self.params.looper(ui),
             _ => {
+                group_title(ui, "Pedal rhythms");
+                ui.label(RichText::new("Hold A to enter Drum mode. Tap A for the previous pattern or B for the next of 100 patterns.").color(MUTED));
                 if hardware {
                     let edits = self.params.edits();
                     let pending = ["tempo", "drum", "linked"].iter().any(|key| edits.get(*key).is_some());
                     ui.add_enabled_ui(self.writable(), |ui| {
                         ui.horizontal(|ui| {
-                            let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-                            let play = egui::Button::new("Play Drum").selected(true).min_size(vec2(w, 40.0));
+                            let w = 140.0;
+                            let play = egui::Button::new("Play on pedal").selected(true).min_size(vec2(w, 40.0));
                             if ui.add_enabled(!pending && !self.params.original.is_null(), play).clicked() {
                                 self.send("pedal_drum", json!({"play": true}));
                             }
-                            if ui.add_sized([w, 40.0], egui::Button::new("Stop Drum")).clicked() {
+                            if ui.add_sized([w, 40.0], egui::Button::new("Stop pedal")).clicked() {
                                 self.send("pedal_drum", json!({"play": false}));
                             }
                         });
@@ -235,9 +264,10 @@ impl App {
                         ui.label("Apply drum changes before starting playback on the pedal.");
                     }
                 }
-                let request = self.params.drums(ui, self.draft.bpm);
-                if let Some(args) = request {
-                    self.send("drum", args);
+                match self.params.drums(ui, self.draft.bpm) {
+                    Ok(Some(args)) => self.send("drum", args),
+                    Ok(None) => {}
+                    Err(error) => self.message(error, true),
                 }
             }
         });
@@ -246,9 +276,6 @@ impl App {
 
 impl Equalizer {
     fn response(&self, freq: f32) -> f32 {
-        if !self.enabled {
-            return 0.0;
-        }
         let mut db = 0.0;
         if self.low_cut > 19 {
             db -= 10.0 * (1.0 + (self.low_cut as f32 / freq).powi(4)).log10();
@@ -267,7 +294,9 @@ impl Equalizer {
 
     fn show(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
         ui.horizontal(|ui| -> Result<(), String> {
-            if ui.button("Share EQ").clicked() {
+            ui.checkbox(&mut self.enabled, "Enable equalizer");
+            ui.label(RichText::new(if self.enabled { "Enabled" } else { "Bypassed · preview only" }).color(if self.enabled { ACCENT } else { MUTED }));
+            if ui.button("Export EQ…").clicked() {
                 if let Some(file) = rfd::FileDialog::new().set_file_name("Workbench EQ.json").save_file() {
                     std::fs::write(file, serde_json::to_vec_pretty(self).unwrap()).map_err(|e| e.to_string())?;
                 }
@@ -287,16 +316,43 @@ impl Equalizer {
                     *self = eq;
                 }
             }
-            ui.checkbox(&mut self.enabled, "EQ");
-            ui.label("LC");
-            ui.add(egui::DragValue::new(&mut self.low_cut).range(19..=20000).custom_formatter(|n, _| if n == 19.0 { "OFF".into() } else { format!("{n} Hz") }));
-            ui.label("HC");
-            ui.add(egui::DragValue::new(&mut self.high_cut).range(20..=20500).speed(500).custom_formatter(|n, _| if n > 20000.0 { "OFF".into() } else { format!("{n} Hz") }));
-            if self.high_cut > 20000 { self.high_cut = 20500; }
             Ok(())
         })
         .inner?;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::hover());
+        let plot_height = (ui.ctx().screen_rect().height() - 570.0).clamp(100.0, 200.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), plot_height), Sense::hover());
+        let colors = [Color32::LIGHT_RED, ACCENT, Color32::LIGHT_GREEN, Color32::GOLD];
+        ui.columns(5, |cols| {
+            cols[0].vertical_centered(|ui| {
+                ui.strong("Filters (Hz)");
+                for (label, hz, range) in [
+                    ("Low cut", &mut self.low_cut, (19, 20000)),
+                    ("High cut", &mut self.high_cut, (20, 20001)),
+                ] {
+                    // The pedal stores high-cut Off as 20500, one knob step above 20 kHz.
+                    let mut value = (*hz as i16).min(range.1);
+                    let (dial, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+                    hardware::knob(ui, ("Cuts", label), &mut value, range, dial.center() - vec2(0.0, 6.0), 29.0, ACCENT);
+                    *hz = if value == 20001 { 20500 } else { value as u16 };
+                }
+                ui.label(RichText::new("Double-click a filter to turn it off.").small().color(MUTED));
+            });
+            for (i, col) in cols[1..].iter_mut().enumerate() {
+                col.vertical_centered(|ui| {
+                    let color = colors[i];
+                    ui.label(RichText::new(format!("Band {}", i + 1)).strong().color(color));
+                    let band = format!("P{}", i + 1);
+                    for (label, value, range) in [
+                        ("Freq", &mut self.freq[i], (20, 20000)),
+                        ("Q", &mut self.q[i], (7, 100)),
+                        ("Gain", &mut self.gain[i], (-18, 18)),
+                    ] {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+                        hardware::knob(ui, (&band, label), value, range, rect.center() - vec2(0.0, 6.0), 29.0, color);
+                    }
+                });
+            }
+        });
         let p = ui.painter();
         p.rect_filled(rect, 8, Color32::from_rgb(12, 14, 20));
         let plot = rect.shrink2(vec2(24.0, 20.0));
@@ -324,27 +380,11 @@ impl Equalizer {
             })
             .collect();
         p.add(egui::Shape::line(curve, Stroke::new(2.0_f32, ACCENT)));
-        ui.columns(4, |cols| {
-            for (i, col) in cols.iter_mut().enumerate() {
-                col.vertical_centered(|ui| {
-                    let color = [Color32::LIGHT_RED, ACCENT, Color32::LIGHT_GREEN, Color32::GOLD][i];
-                    ui.label(RichText::new(format!("P{}", i + 1)).strong().color(color));
-                    let band = format!("P{}", i + 1);
-                    for (label, value, range) in [
-                        ("Freq", &mut self.freq[i], (20, 20000)),
-                        ("Q", &mut self.q[i], (7, 100)),
-                        ("Gain", &mut self.gain[i], (-18, 18)),
-                    ] {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
-                        if hardware::knob(ui, (&band, label), value, range, rect.center() - vec2(0.0, 6.0), 29.0, color)
-                            .changed()
-                        {
-                            self.enabled = true;
-                        }
-                    }
-                });
-            }
-        });
+        for (freq, color) in self.freq.iter().zip(colors) {
+            let x = plot.left() + plot.width() * (*freq as f32 / 20.0).log10() / 3.0;
+            let y = plot.center().y - self.response(*freq as f32).clamp(-20.0, 20.0) * plot.height() / 40.0;
+            p.circle(pos2(x, y), 4.5, color, Stroke::new(1.0_f32, BACKGROUND));
+        }
         Ok(())
     }
 }
@@ -368,11 +408,33 @@ mod tests {
     }
 
     #[test]
-    fn eq_shows_gain_at_center_and_bypasses_flat() {
+    fn computer_pattern_survives_reload_and_never_enters_pedal_edits() {
+        let mut params = Params::default();
+        let data = json!({"drum": 70, "tempo": 110});
+        params.read_settings(&data);
+        params.rhythm = serde_json::from_value(json!({"kick": 17, "snare": 128, "hats": 1})).unwrap();
+        assert_eq!(params.edits(), json!({}));
+        assert!(json!(params).get("rhythm").is_none());
+        let pattern = params.rhythm.clone();
+        params.read_settings(&data);
+        assert_eq!(params.rhythm, pattern);
+    }
+
+    #[test]
+    fn eq_preview_includes_bands_and_cuts_without_enabling() {
         let mut eq = Params::default().eq;
         eq.gain[0] = -7;
-        assert_eq!(eq.response(100.0), 0.0);
+        assert!(!eq.enabled);
+        assert!((eq.response(100.0) + 7.0).abs() < 0.001);
+        eq.low_cut = 100;
+        eq.high_cut = 5000;
+        assert!(eq.response(100.0) < -10.0);
+        assert!(eq.response(5000.0) < -3.0);
+        let preview = eq.response(100.0);
         eq.enabled = true;
+        assert_eq!(eq.response(100.0), preview);
+        eq.low_cut = 19;
+        eq.high_cut = 20500;
         assert!((eq.response(100.0) + 7.0).abs() < 0.001);
     }
 }
